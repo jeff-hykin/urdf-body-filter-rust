@@ -2,7 +2,7 @@
 name = "urdf-body-filter"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.96"
 description = "Cut a robot's own body out of a point cloud: the URDF's collision primitives posed at a joint state, in the sensor's frame, with padding"
 license = "Apache-2.0"
 repository = "https://github.com/jeff-hykin/urdf-body-filter-rust"
@@ -12,4 +12,6 @@ categories = ["science::robotics"]
 include = ["src/**", "tests/**", "Cargo.toml", "README.md", "LICENSE"]
 
 [dependencies]
+openusd = "0.9"
+openusd-schemas = { version = "0.9", default-features = false, features = ["geom", "physics"] }
 roxmltree = "0.21"
