@@ -21,6 +21,8 @@ pub(crate) struct Joint {
     pub parent: String,
     pub child: String,
     pub origin: Transform,
+    /// child link from the joint frame after the motion (a USD joint's localPos1/localRot1, inverted); identity in a URDF
+    pub child_offset: Transform,
     pub axis: [f64; 3],
     /// (leader joint, multiplier, offset)
     pub mimic: Option<(String, f64, f64)>,
@@ -160,6 +162,7 @@ pub(crate) fn parse(xml: &str) -> Result<Urdf, Error> {
             parent: link_of("parent")?,
             child: link_of("child")?,
             origin: origin(node, &what)?,
+            child_offset: Transform::IDENTITY,
             axis: if norm > 0.0 { axis.map(|v| v / norm) } else { axis },
             name,
             type_name,

@@ -1,6 +1,6 @@
 //! Cut a robot's own body out of a point cloud, using the URDF's collision geometry.
 //!
-//! [`Body::from_urdf`] reads the collision primitives (box, cylinder, sphere) and the joint tree once.
+//! [`Body::from_urdf`] (or [`Body::from_usd`] for a .usda layer) reads the collision primitives and the joint tree once.
 //! [`Body::pose`] places them at a joint state, in the frame of the sensor that took the cloud, and the
 //! [`PosedBody`] it returns says which points are on the body: inside a primitive or within `padding_m` of it.
 //!
@@ -26,6 +26,7 @@ mod mask;
 mod shape;
 mod transform;
 mod urdf;
+mod usd;
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,6 +49,8 @@ pub struct Options {
 pub enum Error {
     /// Malformed or unreadable URDF.
     Urdf(String),
+    /// Malformed or unreadable USD layer.
+    Usd(String),
     /// Padding is negative or not finite.
     Padding(f64),
     /// A selected link the URDF does not have.
@@ -64,6 +67,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Urdf(why) => write!(f, "bad URDF: {why}"),
+            Error::Usd(why) => write!(f, "bad USD: {why}"),
             Error::Padding(padding) => write!(f, "padding must be finite and >= 0, got {padding}"),
             Error::UnknownLink(link) => write!(f, "the URDF has no link {link:?}"),
             Error::UnsupportedGeometry { link, geometry } => {
@@ -86,6 +90,7 @@ struct Joint {
     parent: usize,
     child: usize,
     origin: Transform,
+    child_offset: Transform,
     axis: [f64; 3],
     mimic: Option<(String, f64, f64)>,
     /// whether it moves selected geometry (so its position is required)
@@ -112,10 +117,19 @@ pub struct Body {
 impl Body {
     /// Load the collision geometry of `options.links` (every link when None) and the joints that move it.
     pub fn from_urdf(xml: &str, options: &Options) -> Result<Body, Error> {
+        Self::from_model(urdf::parse(xml)?, options)
+    }
+
+    /// The same from a USD layer (.usda text): rigid bodies are links, their Cube / Cylinder / Capsule / Sphere
+    /// collision prims the geometry, and the physics joints between them the tree (joint names as the prims').
+    pub fn from_usd(usda: &str, options: &Options) -> Result<Body, Error> {
+        Self::from_model(usd::parse(usda)?, options)
+    }
+
+    fn from_model(urdf: urdf::Urdf, options: &Options) -> Result<Body, Error> {
         if !(options.padding_m.is_finite() && options.padding_m >= 0.0) {
             return Err(Error::Padding(options.padding_m));
         }
-        let urdf = urdf::parse(xml)?;
         let index: HashMap<&str, usize> = urdf.links.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
         let link_index = |name: &str| index.get(name).copied().ok_or_else(|| Error::UnknownLink(name.to_string()));
         let selected: Option<HashSet<&str>> = match &options.links {
@@ -149,6 +163,7 @@ impl Body {
                     parent: link_index(&joint.parent)?,
                     child: link_index(&joint.child)?,
                     origin: joint.origin,
+                    child_offset: joint.child_offset,
                     axis: joint.axis,
                     mimic: joint.mimic.clone(),
                     needed: false,
@@ -234,19 +249,19 @@ impl Body {
         Some(multiplier * self.position(leader, position_of, depth + 1)? + offset)
     }
 
-    /// The body at the joint positions `position_of` gives (by joint name), seen from a sensor whose pose in the
-    /// root link is `root_from_sensor`. Joints that move no selected geometry may be missing.
-    pub fn pose(
-        &self,
-        position_of: impl Fn(&str) -> Option<f64>,
-        root_from_sensor: &Transform,
-    ) -> Result<PosedBody, Error> {
+    /// Each link's pose in the root link at the joint positions `position_of` gives (by link name).
+    pub fn link_poses(&self, position_of: impl Fn(&str) -> Option<f64>) -> Result<Vec<(&str, Transform)>, Error> {
+        let poses = self.root_from_links(&position_of)?;
+        Ok(self.links.iter().map(String::as_str).zip(poses).collect())
+    }
+
+    fn root_from_links(&self, position_of: &dyn Fn(&str) -> Option<f64>) -> Result<Vec<Transform>, Error> {
         let mut root_from_link = vec![Transform::IDENTITY; self.links.len()];
         for joint in &self.joints {
             let motion = match joint.kind {
                 JointKind::Fixed | JointKind::Unsupported => Transform::IDENTITY,
                 kind => {
-                    let q = match self.position(joint, &position_of, 0) {
+                    let q = match self.position(joint, position_of, 0) {
                         Some(q) => q,
                         None if joint.needed => return Err(Error::MissingJoint(joint.name.clone())),
                         None => 0.0,
@@ -258,8 +273,19 @@ impl Body {
                     }
                 }
             };
-            root_from_link[joint.child] = root_from_link[joint.parent].then(&joint.origin).then(&motion);
+            root_from_link[joint.child] = root_from_link[joint.parent].then(&joint.origin).then(&motion).then(&joint.child_offset);
         }
+        Ok(root_from_link)
+    }
+
+    /// The body at the joint positions `position_of` gives (by joint name), seen from a sensor whose pose in the
+    /// root link is `root_from_sensor`. Joints that move no selected geometry may be missing.
+    pub fn pose(
+        &self,
+        position_of: impl Fn(&str) -> Option<f64>,
+        root_from_sensor: &Transform,
+    ) -> Result<PosedBody, Error> {
+        let root_from_link = self.root_from_links(&position_of)?;
         let sensor_from_root = root_from_sensor.inverse();
         let margin = self.padding_m;
         let mut shapes = Vec::with_capacity(self.shapes.len());
