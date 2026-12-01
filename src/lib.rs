@@ -22,12 +22,14 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod mask;
 mod shape;
 mod transform;
 mod urdf;
 
 use std::collections::{HashMap, HashSet};
 
+pub use mask::{BodyMask, JointHistory};
 pub use shape::Shape;
 pub use transform::Transform;
 use urdf::JointKind;
